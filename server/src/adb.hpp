@@ -121,12 +121,15 @@ namespace adb
 	}
 
 	/*
-	* Create the reverse tunnel without logging.
-	* adb reverse tcp:<port> tcp:<port>
+	* Trim leading and trailing whitespace/newlines from adb output for clean logging.
 	*/
-	inline bool reverse(int port)
+	inline std::string trim(const std::string& text)
 	{
-		return run("reverse tcp:" + std::to_string(port) + " tcp:" + std::to_string(port)) == 0;
+		size_t start = text.find_first_not_of(" \t\r\n");
+		if (start == std::string::npos)
+			return "";
+		size_t end = text.find_last_not_of(" \t\r\n");
+		return text.substr(start, end - start + 1);
 	}
 
 	/*
@@ -144,19 +147,67 @@ namespace adb
 	}
 
 	/*
+	* Create the reverse tunnel without logging.
+	* adb reverse tcp:<port> tcp:<port>
+	* If the port is already bound, reuse an existing matching tunnel or clear
+	* a stale reverse rule and retry once.
+	*/
+	inline bool reverse(int port, std::string* errorOutput = nullptr)
+	{
+		const std::string portStr = std::to_string(port);
+		const std::string args = "reverse tcp:" + portStr + " tcp:" + portStr;
+
+		std::string output;
+		int code = run(args, &output);
+		if (code == 0)
+			return true;
+
+		if (output.find("Address already in use") != std::string::npos ||
+			output.find("already in use") != std::string::npos ||
+			output.find("cannot bind listener") != std::string::npos)
+		{
+			if (isReversed(port))
+				return true;
+
+			run("reverse --remove tcp:" + portStr);
+			output.clear();
+			code = run(args, &output);
+			if (code == 0)
+				return true;
+		}
+
+		if (errorOutput)
+		{
+			std::string trimmed = trim(output);
+			if (!trimmed.empty())
+				*errorOutput = trimmed;
+			else if (code == -1)
+				*errorOutput = "failed to execute or timed out (" + exe() + ")";
+			else
+				*errorOutput = "exit code " + std::to_string(code);
+		}
+
+		return false;
+	}
+
+	/*
 	* Reverse the given tcp port.
 	* adb reverse tcp:<port> tcp:<port>
 	*/
 	inline bool start(int port)
 	{
-		if (reverse(port))
+		std::string error;
+		if (reverse(port, &error))
 		{
 			LOG("[ADB:", port, "] Started");
 			return true;
 		}
 		else
 		{
-			LOG("[ADB:", port, "] Failed to start");
+			if (!error.empty())
+				LOG("[ADB:", port, "] Failed to start: ", error);
+			else
+				LOG("[ADB:", port, "] Failed to start");
 			return false;
 		}
 	}
@@ -171,7 +222,8 @@ namespace adb
 		// won't start next time
 		// Sometimes with kill-server it takes too long for the app to stop
 		// becoming not responding
-		int result = run("reverse --remove tcp:" + std::to_string(port));
+		std::string output;
+		int result = run("reverse --remove tcp:" + std::to_string(port), &output);
 		run("kill-server");
 
 		if (result == 0)
@@ -181,7 +233,11 @@ namespace adb
 		}
 		else
 		{
-			LOG("[ADB:", port, "] Failed to stop");
+			std::string trimmed = trim(output);
+			if (!trimmed.empty())
+				LOG("[ADB:", port, "] Failed to stop: ", trimmed);
+			else
+				LOG("[ADB:", port, "] Failed to stop");
 			return false;
 		}
 	}
