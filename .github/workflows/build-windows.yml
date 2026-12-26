@@ -1,0 +1,70 @@
+name: Build Windows Server
+
+on:
+  push:
+    branches:
+      - fix/adb-path-and-tunnel-restore
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache vcpkg installed packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_INSTALLATION_ROOT }}\installed\x64-windows
+          key: vcpkg-x64-windows-asio-wxwidgets-${{ runner.os }}-v1
+
+      - name: Install dependencies with vcpkg
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\share\wxwidgets") -or -not (Test-Path "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\share\asio")) {
+            & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install asio:x64-windows wxwidgets:x64-windows
+          }
+
+      - name: Configure CMake
+        shell: pwsh
+        working-directory: server
+        run: |
+          cmake -B out/build/x64-Release -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
+
+      - name: Build Mousedroid (Release)
+        shell: pwsh
+        working-directory: server
+        run: |
+          cmake --build out/build/x64-Release --parallel
+
+      - name: Package dist folder
+        shell: pwsh
+        working-directory: server
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Path "out/build/x64-Release/bin/*" -Destination "dist/" -Recurse -Force
+          Copy-Item -Path "adb" -Destination "dist/adb" -Recurse -Force
+          Copy-Item -Path "app.ico" -Destination "dist/" -Force
+          @(
+            "MINIMIZE_TASKBAR=0",
+            "MOVE_SENSITIVITY=10",
+            "RUN_STARTUP=0",
+            "SCROLL_SENSITIVITY=3"
+          ) | Set-Content -Path "dist/config.ini" -Encoding ASCII
+          Get-ChildItem -Recurse dist | Select-Object FullName, Length
+
+      - name: Upload Windows Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mousedroid-win64-adb-fix
+          path: server/dist/
+          if-no-files-found: error
